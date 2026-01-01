@@ -1,6 +1,3 @@
-# =====================================================
-# 0. WINDOWS + HUGGINGFACE HARD FIX (MUST BE FIRST)
-# =====================================================
 import os
 os.environ["HF_HOME"] = "C:/hf"
 os.environ["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
@@ -8,9 +5,6 @@ os.environ["HF_HUB_MAX_CONCURRENT_DOWNLOADS"] = "1"
 os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
 os.environ["TRANSFORMERS_NO_ADVISORY_WARNINGS"] = "1"
 
-# =====================================================
-# 1. IMPORTS & SETUP
-# =====================================================
 import torch, random, re, numpy as np, pandas as pd, csv
 from tqdm import tqdm
 from torch.utils.data import DataLoader
@@ -34,9 +28,6 @@ if torch.cuda.is_available():
 torch.backends.cudnn.benchmark = True
 torch.set_float32_matmul_precision("high")
 
-# =====================================================
-# 2. LOAD INPUT DATA (NO HEADER)
-# =====================================================
 df = pd.read_csv(
     "DataInput0.csv",
     sep=";",
@@ -49,9 +40,6 @@ df = pd.read_csv(
 df.columns = ["Artikelnummer", "Title", "Desc"]
 df = df.fillna("")
 
-# =====================================================
-# 3. LOAD ETIM CLASS FILE (UTF-16, NO HEADER)
-# =====================================================
 dfa = pd.read_csv(
     "ETIMARTCLASS0.csv",
     sep="\t",
@@ -72,9 +60,6 @@ dfa.columns = [
 
 dfa["Definition"] = ""
 
-# =====================================================
-# 4. LOAD TRAINING LABELS (NO HEADER)
-# =====================================================
 dfdd = pd.read_csv(
     "Training0.csv",
     sep=";",
@@ -84,9 +69,6 @@ dfdd = pd.read_csv(
 
 dfdd.columns = ["Artikelnummer", "CodedName"]
 
-# =====================================================
-# 5. TEXT CLEANING + NUMERIC FEATURES
-# =====================================================
 def clean(x):
     x = str(x)
     x = (
@@ -116,24 +98,17 @@ dfa["ct"] = (
     dfa["PreferredName"].apply(extract_nums)
 ).apply(clean)
 
-# =====================================================
-# 6. BUILD TRAINING SET
-# =====================================================
 train_df = (
     df.merge(dfdd, on="Artikelnummer", how="inner")
       .merge(dfa, on="CodedName", how="inner")
 )
 
-# 🔥 REMOVE ULTRA-RARE CLASSES (<2 samples)
 freq = train_df["CodedName"].value_counts()
 valid_codes = freq[freq >= 2].index
 train_df = train_df[train_df["CodedName"].isin(valid_codes)]
 
 print("Training samples:", len(train_df))
 
-# =====================================================
-# 7. TRAIN BI-ENCODER (RETRIEVAL)
-# =====================================================
 bi_train = [
     InputExample(texts=[r["text"], r["ct"]])
     for _, r in train_df.iterrows()
@@ -154,27 +129,21 @@ bi_model.fit(
     show_progress_bar=True
 )
 
-# Precompute class embeddings
 class_embeddings = bi_model.encode(
     dfa["ct"].tolist(),
     batch_size=128,
     convert_to_tensor=True
 )
 
-# =====================================================
-# 8. TRAIN CROSS-ENCODER (HARD NEGATIVES)
-# =====================================================
 ce_pairs = []
 
 for _, r in tqdm(train_df.iterrows(), total=len(train_df), desc="Hard negatives"):
 
-    # Positive
     ce_pairs.append(InputExample(
         texts=[r["text"], r["ct"]],
         label=1.0
     ))
 
-    # Same-group hard negatives
     same_group = dfa[
         (dfa["ARTGROUPID"] == r["ARTGROUPID"]) &
         (dfa["CodedName"] != r["CodedName"])
@@ -186,7 +155,6 @@ for _, r in tqdm(train_df.iterrows(), total=len(train_df), desc="Hard negatives"
             label=0.0
         ))
 
-    # Bi-Encoder retrieval negatives
     q_emb = bi_model.encode(r["text"], convert_to_tensor=True)
     scores = util.cos_sim(q_emb, class_embeddings)[0]
     hard_idx = torch.topk(scores, k=20).indices.tolist()
@@ -205,12 +173,8 @@ ce_model = CrossEncoder(
     device="cuda"
 )
 
-# 🔥 MORE EPOCHS
 ce_model.fit(ce_loader, epochs=5, show_progress_bar=True)
 
-# =====================================================
-# 9. INFERENCE (TOP-80 → RERANK → ONE CODE)
-# =====================================================
 final_codes = []
 
 for txt in tqdm(df["text"], desc="Classifying"):
@@ -229,12 +193,10 @@ for txt in tqdm(df["text"], desc="Classifying"):
         candidates.iloc[int(np.argmax(ce_scores))]["CodedName"]
     )
 
-# =====================================================
-# 10. SAVE OUTPUT (ONE CODE PER ARTICLE)
-# =====================================================
 pd.DataFrame({
     "Artikelnummer": df["Artikelnummer"],
     "Predicted_CodedName": final_codes
 }).to_csv("FINAL_OUTPUT_ETIM.csv", index=False)
 
 print("DONE ✔")
+
